@@ -8,7 +8,7 @@
 <title>City Beautiful Deal</title>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <div id="setup" class="screen">
@@ -39,7 +39,7 @@
     <div id="lobbySeats"></div>
     <p id="lobbyStatus" class="center muted"></p><button id="lobbyRetry" class="primary big hidden">Retry connection</button>
     <button id="lobbyStart" class="primary big">Start game</button>
-    <p class="center muted" style="font-size:11px;opacity:.7">Online v2 · relay connection (Wi-Fi or cellular). Everyone needs v2 - if a room is not found, have the host reload the page.</p>
+    <p class="center muted" style="font-size:11px;opacity:.7">Online v3 · relay connection (Wi-Fi or cellular). Everyone needs v3 - if a room is not found, have the host reload the page.</p>
     <p id="lobbyWait" class="center muted">The host starts the game when everyone is in.</p>
     <button id="lobbyLeave" class="ghost big">Leave room</button>
   </div>
@@ -62,7 +62,7 @@
     <div id="me"></div>
   </div>
   <div id="handWrap">
-    <div id="handBar"><span id="handTitle"></span><span id="playsLeft"></span><button id="endBtn" class="primary">End turn</button></div>
+    <div id="handBar"><span id="handTitle"></span><span id="playsLeft"></span><button id="undoBtn" class="ghost" disabled title="Undo">↶ Undo</button><button id="endBtn" class="primary">End turn</button></div>
     <div id="hand"></div>
   </div>
   <div id="stage" class="hidden"><div class="stage-inner"><div id="stageCap"></div><div id="stageCards"></div><div id="stageSub"></div><div class="stage-hint">Tap to skip · <button id="skipAllBtn">Skip all ⏭</button></div></div></div>
@@ -74,9 +74,9 @@
 <div id="modal" class="overlay hidden"><div class="sheet" id="sheet"></div></div>
 <div id="pass" class="overlay solid hidden"><div class="pass-box"><div class="sun"></div><h2 id="passTitle"></h2><p id="passMsg"></p><button id="passBtn" class="primary big"></button></div></div>
 
-<script src="vendor/mqtt.min.js?v=7"></script>
-<script src="engine.js?v=7"></script>
-<script src="ai.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="vendor/mqtt.min.js?v=8"></script>
+<script src="engine.js?v=8"></script>
+<script src="ai.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

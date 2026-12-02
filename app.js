@@ -48,11 +48,12 @@ function startGame() {
   if (!players.some(p => !p.ai)) { toast('Make at least one seat Human.'); return; }
   let teams;
   if (setup.teams) { teams = setup.seats.slice(0, 4).map(s => s.team); if (teams.filter(x => x === 0).length !== 2) return toast('Each team needs exactly 2 players.'); }
-  S = E.newGame({ players, teams });
+  S = E.newGame({ players, teams, spin: true });
   viewer = players.findIndex(p => !p.ai);
   showGame();
 }
-function showGame() { skipAll = false; lastSeq = (S && S.evSeq) ? Math.max(0, S.evSeq - (S.turn <= 1 ? 1 : 0)) : 0; $('setup').classList.add('hidden'); $('game').classList.remove('hidden'); passedTo = humans().length > 1 ? null : viewer; loop(); }
+function resetPlayback(fresh) { skipAll = false; shown = null; clearEndGrace(); lastSeq = fresh ? 0 : (S && S.evSeq) || 0; }
+function showGame() { resetPlayback(S && S.turn <= 1 && S.plays === 0 && !S.pending); $('setup').classList.add('hidden'); $('game').classList.remove('hidden'); passedTo = humans().length > 1 ? null : viewer; loop(); }
 const humans = () => S.players.filter(p => !p.ai && !p.remote).map(p => p.id);
 function save() { if (NET.mode === 'client') return; try { if (S.winner == null) localStorage.setItem(SAVE, JSON.stringify({ S, viewer, room: NET.mode === 'host' ? NET.roomSave() : null })); else localStorage.removeItem(SAVE); } catch (e) {} }
 
@@ -81,7 +82,7 @@ function loop() {
   closeModal(); render();
   if (S.winner != null) return showWinner();
   const who = E.actorNow(S);
-  if (NET.mode === 'client') { $('pass').classList.add('hidden'); if (who !== viewer) return; return humanPrompt(); }
+  if (NET.mode === 'client') { $('pass').classList.add('hidden'); if (who !== viewer) return; render(); if (!S.pending && S.phase === 'play' && S.plays >= 3 && S.winner == null) return maybeAutoEnd(); return humanPrompt(); }
   const pl = S.players[who];
   if (pl.remote && !pl.ai) {
     if (!pl.away) return;
@@ -91,6 +92,7 @@ function loop() {
   if (pl.ai) { aiTimer = setTimeout(() => act(AI.choose(S)), speed === 'instant' ? AI_DELAY : THINK[speed]); return; }
   if (humans().length > 1 && passedTo !== who) return showPass(who);
   viewer = who; $('pass').classList.add('hidden'); render();
+  if (!S.pending && S.phase === 'play' && S.plays >= 3 && S.winner == null) return maybeAutoEnd();
   humanPrompt();
   if (!S.pending && S.phase === 'play') maybeTips();
 }
@@ -98,7 +100,23 @@ function humanPrompt() {
   if (S.pending) return S.pending.stage === 'jsn' ? promptJSN() : S.pending.stage === 'boost' ? promptBoost() : promptPay();
   if (S.phase === 'discard') return promptDiscard();
 }
+let endGrace = null;
+function clearEndGrace() { if (endGrace) { clearTimeout(endGrace); endGrace = null; } }
+function maybeAutoEnd() {
+  if (endGrace) return;
+  if (E.canUndo(S) && SPEEDS[speed] > 0) {
+    $('playsLeft').innerHTML = 'Ending turn… tap <b>Undo</b> to take that back';
+    $('endBtn').textContent = 'End now';
+    $('undoBtn').disabled = false;
+    $('handBar').classList.add('ending');
+    endGrace = setTimeout(() => { endGrace = null; act({ t: 'end' }); }, 2000);
+    return;
+  }
+  act({ t: 'end' });
+}
 function act(a) {
+  if (a && a.t !== 'undo') clearEndGrace();
+  if (a && a.t === 'undo') clearEndGrace();
   if (NET.mode === 'client') { closeModal(); NET.send({ t: 'act', a }); $('playsLeft').textContent = 'Sending…'; return; }
   if (!playing) shown = snapshot();
   try { E.apply(S, a); } catch (e) { shown = null; toast(e.message); console.error(e); }
@@ -173,7 +191,7 @@ function renderBody() {
   $('speedBtn').textContent = { slow: '🐢 Slow', normal: '▶ Normal', fast: '⏩ Fast', instant: '⚡' }[speed];
   // feed
   const recent = (S.events || []).filter(e => e.k !== 'win').slice(-4).reverse();
-  $('feed').innerHTML = recent.map((e, i) => { const v = eventView(e); return `<span class="chip ${i === 0 ? 'new' : ''} tone-${v.tone || ''}">${v.icon || ''} ${v.cap}</span>`; }).join('') || '<span class="chip">Moves will show here</span>';
+  $('feed').innerHTML = recent.map((e, i) => { const v = eventView(e); const cap = (hideFirst && e.k === 'first') ? 'Picking who goes first…' : v.cap; return `<span class="chip ${i === 0 ? 'new' : ''} tone-${v.tone || ''}">${v.icon || ''} ${cap}</span>`; }).join('') || '<span class="chip">Moves will show here</span>';
   // opponents
   $('opps').className = 'n' + (S.players.length - 1);
   $('opps').innerHTML = S.players.filter(p => p.id !== viewer).map(p => {
@@ -198,8 +216,13 @@ function renderBody() {
   const hideHand = playing && NET.mode === 'local' && humans().length > 1;
   $('handTitle').textContent = 'Your hand · ' + me.hand.length;
   const left = 3 - S.plays;
-  $('playsLeft').innerHTML = myTurn ? `<span class="pips">${[0, 1, 2].map(i => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</span> Plays left: <b>${left}</b>` : (S.winner != null ? '' : playing ? 'Watching moves…' : 'Waiting for ' + esc(S.players[E.actorNow(S)].name) + '…');
-  $('endBtn').disabled = !myTurn; $('endBtn').classList.toggle('pulse', myTurn && left === 0);
+  if (endGrace && myTurn) $('playsLeft').innerHTML = 'Ending turn… tap <b>Undo</b> to take that back';
+  else $('playsLeft').innerHTML = myTurn ? `<span class="pips">${[0, 1, 2].map(i => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</span> Plays left: <b>${left}</b>` : (S.winner != null ? '' : playing ? 'Watching moves…' : 'Waiting for ' + esc(S.players[E.actorNow(S)].name) + '…');
+  const canU = myTurn && E.canUndo(S);
+  $('undoBtn').disabled = !canU; $('undoBtn').title = canU ? 'Take back your last card' : 'Undo is only for banking, playing a property, or flipping a wild — and only your last play this turn';
+  $('endBtn').disabled = !myTurn; $('endBtn').textContent = endGrace && myTurn ? 'End now' : 'End turn';
+  $('endBtn').classList.toggle('pulse', myTurn && left === 0 && !endGrace);
+  $('handBar').classList.toggle('ending', !!(endGrace && myTurn));
   $('hand').innerHTML = hideHand ? '<div class="hidden-hand">Hand hidden while moves play</div>' : me.hand.map(id => cardHTML(id, myTurn && left > 0 ? 'playable' : (myTurn ? '' : 'dim'))).join('');
   $('hand').querySelectorAll('.card').forEach(x => x.onclick = () => handTap(+x.dataset.id, myTurn));
   $('logList').innerHTML = S.log.slice().reverse().map(l => `<div>${esc(l)}</div>`).join('');
@@ -220,7 +243,7 @@ function eventView(e) {
       const M = { birthday: () => [`It's ${N(e.p) === 'You' ? 'your' : N(e.p) + "'s"} birthday!`, `Everyone pays ${N(e.p)} 2M`, [e.card]],
         debt: () => ['Debt Collector!', `${N(t)} ${VB(t, 'owe', 'owes')} ${N(e.p)} 5M`, [e.card]],
         sly: () => ['Sly Deal!', `${N(e.p)} ${VB(e.p, 'want', 'wants')} ${POS(t)} ${esc(cname(e.take))}`, [e.card, e.take]],
-        forced: () => ['Forced Deal!', `${N(e.p)} ${VB(e.p, 'swap', 'swaps')} ${esc(cname(e.give))} for ${POS(t)} ${esc(cname(e.take))}`, [e.card, e.give, e.take]],
+        forced: () => ['Forced Deal!', `${N(e.p)} ${VB(e.p, 'take', 'takes')} ${POS(t)} ${esc(cname(e.take))}`, [e.card, e.take]],
         dealbreaker: () => ['Deal Breaker!', `${N(e.p)} ${VB(e.p, 'want', 'wants')} ${POS(t)} complete ${esc(SETS[e.color].label)} set`, [e.card].concat(e.cards.slice(0, 3))] }, m = M[e.act]();
       return { icon: ICON[e.act], cap: m[0], sub: m[1], cards: m[2], from: [e.p, 'hand'], to: ['discard'], tone: 'attack' }; }
     case 'boost': return { icon: '✖️2', cap: `${N(e.p)} ${VB(e.p, 'stack', 'stacks')} Double The Rent`, sub: `Teammate's rent is now ${e.amount}M`, cards: Array(Math.min(e.n, 3)).fill(S.cards.findIndex(c => c.act === 'double')), from: [e.p, 'hand'], to: ['discard'], tone: 'attack' };
@@ -228,7 +251,9 @@ function eventView(e) {
     case 'cancel': return { icon: '🛑', cap: 'Blocked!', sub: `${esc(e.label)} against ${N(e.target)} is cancelled`, cards: [], tone: 'block' };
     case 'pay': if (!e.total) return { icon: '🤷', cap: `${N(e.from)} ${VB(e.from, 'have', 'has')} nothing to pay`, sub: '', cards: [], quick: true };
       return { icon: '💸', cap: `${N(e.from)} ${VB(e.from, 'pay', 'pays')} ${N(e.to)} ${e.total}M`, sub: e.all ? 'Everything they had on the table' : e.cards.map(id => esc(cname(id))).join(', '), cards: e.cards.slice(0, 6), from: [e.from, 'bank'], to: [e.to, 'bank'], tone: 'pay' };
-    case 'take': return { icon: '🦊', cap: `${N(e.to)} ${VB(e.to, 'take', 'takes')} ${POS(e.from)} ${esc(cname(e.card))}`, sub: e.give != null ? `${N(e.from)} ${VB(e.from, 'get', 'gets')} ${esc(cname(e.give))} in return` : '', cards: [e.card].concat(e.give != null ? [e.give] : []), from: [e.from, 'sets'], to: [e.to, 'sets'], tone: 'attack' };
+    case 'take': return { icon: e.give != null ? '🔄' : '🦊', cap: `${N(e.to)} ${VB(e.to, 'take', 'takes')} ${POS(e.from)} ${esc(cname(e.card))}`, sub: e.give != null ? `Forced Deal — ${N(e.from)} ${VB(e.from, 'get', 'gets')} a card in return` : '', cards: [e.card], from: [e.from, 'sets'], to: [e.to, 'sets'], tone: 'attack' };
+    case 'undo': return { icon: '↶', cap: `${N(e.p)} ${VB(e.p, 'take', 'took')} back ${esc(cname(e.card))}`, sub: e.kind === 'move' ? 'Wild moved back' : e.kind === 'prop' ? 'Returned to hand' : 'Taken out of the bank', cards: [e.card], from: [e.p, e.kind === 'move' ? 'sets' : e.kind === 'prop' ? 'sets' : 'bank'], to: [e.p, 'hand'], quick: true };
+    case 'first': return { icon: '🎲', cap: `${N(e.p)} ${VB(e.p, 'go', 'goes')} first!`, sub: '', cards: [], tone: 'turn' };
     case 'stealset': return { icon: '💥', cap: `${N(e.to)} ${VB(e.to, 'take', 'takes')} ${POS(e.from)} ${esc(SETS[e.color].label)} set!`, sub: 'The whole set moves, buildings too', cards: e.cards.slice(0, 5), from: [e.from, 'sets'], to: [e.to, 'sets'], tone: 'attack' };
     case 'flip': return { icon: '🔁', cap: `${N(e.p)} moved a wild`, sub: `${esc(SETS[e.from].label)} → ${esc(SETS[e.color].label)}`, cards: [e.card], from: [e.p, 'sets'], to: [e.p, 'sets'], quick: true };
     case 'discard': return { icon: '🗑️', cap: `${N(e.p)} discarded ${e.n}`, sub: 'Hands are limited to 7 cards', cards: Array(Math.min(e.n, 4)).fill('back'), from: [e.p, 'hand'], to: ['discard'], quick: true };
@@ -253,7 +278,33 @@ async function playEvents(evs) {
   }
   st.classList.add('hidden'); st.className = 'hidden'; skipAll = false;
 }
+let hideFirst = false;
+async function showFirstSpin(e) {
+  const base = SPEEDS[speed], players = S.players, st = $('stage');
+  const paint = (on, done) => {
+    $('stageCap').innerHTML = done ? `<span class="sicon">🎲</span> ${N(e.p)} ${VB(e.p, 'go', 'goes')} first!` : '<span class="sicon">🎲</span> Who goes first?';
+    $('stageSub').innerHTML = done ? '' : 'Tap to skip';
+    $('stageCards').innerHTML = `<div class="spinrow">${players.map(p => `<div class="spin-item${p.id === on ? ' on' : ''}${done && p.id === e.p ? ' win' : ''}">${avatar(p)}<b>${esc(p.name)}</b></div>`).join('')}</div>`;
+  };
+  st.className = 'tone-turn'; st.classList.remove('hidden'); hideFirst = true; render();
+  if (base === 0) { hideFirst = false; paint(e.p, true); return; }
+  const dur = base >= 1800 ? 3200 : base <= 650 ? 1600 : 2500;
+  const steps = []; let t = 0, delay = 70, i = 0;
+  while (t < dur - 450) { steps.push({ p: i % players.length, d: delay }); t += delay; i++; if (t > dur * 0.55) delay = Math.min(280, delay + 18); }
+  while ((i % players.length) !== e.p) { steps.push({ p: i % players.length, d: 260 }); i++; }
+  let skipped = false;
+  for (const step of steps) {
+    if (skipAll || skipped) break;
+    paint(step.p, false);
+    if (!step.d) continue;
+    await new Promise(res => { const tm = setTimeout(() => { if (skipStep === skip) skipStep = null; res(); }, step.d); const skip = () => { skipped = true; clearTimeout(tm); skipStep = null; res(); }; skipStep = skip; });
+  }
+  hideFirst = false; paint(e.p, true); render(); highlight([e.p], true);
+  if (!skipAll) await wait(skipped ? Math.min(500, base) : Math.min(900, Math.max(400, base * 0.7)));
+  highlight([e.p], false);
+}
 async function showEvent(e) {
+  if (e.k === 'first') return showFirstSpin(e);
   const v = eventView(e), base = SPEEDS[speed], dur = v.quick ? base * 0.6 : base;
   const st = $('stage');
   st.className = 'tone-' + (v.tone || 'plain');
@@ -492,7 +543,7 @@ function showWinner() {
     const look = el('button', 'Look at the table', 'ghost big'); look.onclick = closeModal; sh.appendChild(look);
   });
 }
-function backToSetup() { clearTimeout(aiTimer); skipAll = true; if (skipStep) skipStep(); S = null; shown = null; playing = false; $('stage').className = 'hidden'; $('lobby').classList.add('hidden'); NET.refreshSetup(); $('game').classList.add('hidden'); $('pass').classList.add('hidden'); $('setup').classList.remove('hidden'); $('resumeBtn').classList.toggle('hidden', !localStorage.getItem(SAVE)); }
+function backToSetup() { clearTimeout(aiTimer); clearEndGrace(); skipAll = true; if (skipStep) skipStep(); S = null; shown = null; playing = false; $('stage').className = 'hidden'; $('lobby').classList.add('hidden'); NET.refreshSetup(); $('game').classList.add('hidden'); $('pass').classList.add('hidden'); $('setup').classList.remove('hidden'); $('resumeBtn').classList.toggle('hidden', !localStorage.getItem(SAVE)); }
 
 // ---------- first-game tips ----------
 const TIPS = [
@@ -524,7 +575,9 @@ function buildHelp() {
   <h3>Your turn</h3><ul>
   <li>Draw 2 cards (draw 5 instead if your hand is empty).</li>
   <li>Play up to 3 cards: bank money or action cards, lay down properties, or play actions.</li>
-  <li>End your turn. If you hold more than 7 cards, discard down to 7.</li>
+  <li>End your turn (it ends on its own after your third play). If you hold more than 7 cards, discard down to 7.</li>
+  <li><b>↶ Undo</b> takes back your last bank, property, or wild flip on this turn. You can't undo rent, steals, Pass Go, or other actions that involve another player.</li>
+  <li>A short spin at the start of the game picks who goes first.</li>
   <li>Flipping a wild you already own to another color is free (your turn only).</li></ul>
   <h3>Paying</h3><ul><li>Pay from your bank and/or the properties on your table. No change is given.</li>
   <li>If you can't cover the full amount you pay everything you have. With nothing on the table you pay nothing.</li>
@@ -549,7 +602,8 @@ function buildHelp() {
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).classList.add('hidden'));
 $('logBtn').onclick = () => $('logPanel').classList.toggle('hidden');
 $('helpBtn').onclick = $('helpBtn0').onclick = () => { buildHelp(); $('helpPanel').classList.remove('hidden'); };
-$('endBtn').onclick = () => act({ t: 'end' });
+$('endBtn').onclick = () => { clearEndGrace(); act({ t: 'end' }); };
+$('undoBtn').onclick = () => { if (!S || !E.canUndo(S)) return; clearEndGrace(); act({ t: 'undo' }); };
 $('speedBtn').onclick = () => { const order = ['slow', 'normal', 'fast']; speed = order[(order.indexOf(speed) + 1) % 3]; localStorage.setItem('cbd-speed', speed); render(); toast('Move speed: ' + speed); };
 $('stage').onclick = e => { if (e.target.id === 'skipAllBtn') { skipAll = true; } if (skipStep) skipStep(); };
 $('feed').onclick = () => $('logPanel').classList.toggle('hidden');
@@ -772,18 +826,19 @@ const NET = {
     room.seats.forEach((s, i) => { if (i < room.total && s.kind === 'open') { s.kind = 'ai'; s.name = ['Lake Eola Lou', 'Citrus Sam', 'Gator Gail'][i - 1] || ('Computer ' + i); } });
     const players = room.seats.slice(0, room.total).map(s => ({ name: s.name, ai: s.kind === 'ai' }));
     let teams; if (room.teams) { teams = room.seats.slice(0, 4).map(s => s.team || 0); if (teams.filter(x => x === 0).length !== 2) { room.started = false; room.seats.forEach(s => { if (s.kind === 'ai') { s.kind = 'open'; s.name = ''; } }); this.broadcastLobby(); return toast('Each team needs exactly 2 seats.'); } }
-    S = E.newGame({ players, teams });
+    S = E.newGame({ players, teams, spin: true });
     S.players.forEach((p, i) => { if (room.seats[i].kind === 'remote') { p.remote = true; if (!room.seats[i].connected) p.away = Date.now(); } });
     viewer = 0; $('lobby').classList.add('hidden'); showGame();
   },
   rematch() {
-    const old = S.players; S = E.newGame({ players: old.map(p => ({ name: p.name, ai: p.ai })), teams: S.teams, first: (S.winner >= 0 ? S.winner : 0) });
+    const old = S.players; S = E.newGame({ players: old.map(p => ({ name: p.name, ai: p.ai })), teams: S.teams, spin: true });
     S.players.forEach((p, i) => { p.remote = !!old[i].remote; p.away = old[i].away || null; });
-    loop();
+    resetPlayback(true); loop();
   },
   viewFor(seat) {
     const v = Object.assign({}, S); delete v.cards; v.rs = 0; v.deck = S.deck.map(() => -1); v.log = S.log.slice(-60);
     v.players = S.players.map(p => p.id === seat ? p : Object.assign({}, p, { hand: p.hand.map(() => -1) }));
+    v.undo = E.canUndo(S) && seat === S.cur ? { kind: S.undo.kind } : null;
     return v;
   },
   sendState(i) { const s = this.room.seats[i]; if (s && s.conn && s.conn.open) s.conn.send({ t: 'state', seat: i, ver: this.ver, hs: this.hs, lastAid: s.lastAid || 0, S: this.viewFor(i) }); },
@@ -830,7 +885,7 @@ const NET = {
     if (!this.everJoined && !S) {
       if (!relay.up() && waited > 9000) this.status("Can't reach the online service. Check your internet connection, then tap Retry.", 'bad');
       else if (relay.up() && waited > 9000 && this.roomSeen) this.status(`Room ${this.code} found, but the host isn't answering yet - they may have the game in the background. Ask them to open it. Still trying…`, '');
-      else if (relay.up() && waited > 9000) this.status(`No open room ${this.code} found yet. Check the code, and make sure the host has the game open on the newest version (the lobby says "Online v2"; reload the page or update the app). Still trying…`, 'bad');
+      else if (relay.up() && waited > 9000) this.status(`No open room ${this.code} found yet. Check the code, and make sure the host has the game open on the newest version (the lobby says "Online v3"; reload the page or update the app). Still trying…`, 'bad');
     }
     this._knock = setTimeout(() => this.knock(), now ? 1500 : 2500);
   },
@@ -855,7 +910,10 @@ const NET = {
       case 'lobby': this.seat = msg.seat; this._teams = !!msg.teams; if (!S) { this.showLobby(); this.renderLobby(msg.seats, msg.total); } break;
       case 'state': { if (this.pendingAct && (msg.lastAid || 0) >= this.pendingAct.msg.aid) this.pendingAct = null; if (msg.lastAid > this.aid) this.aid = msg.lastAid;
         if (S && msg.hs === this.hs && msg.ver < this.ver) break; this.hs = msg.hs;
-        this.seat = msg.seat; this.ver = msg.ver; const prev = S; if (!playing && prev) shown = prev; S = msg.S; S.cards = DECK; viewer = msg.seat; if (!prev) lastSeq = S.evSeq || 0;
+        this.seat = msg.seat; this.ver = msg.ver; const prev = S; if (!playing && prev) shown = prev; S = msg.S; S.cards = DECK; viewer = msg.seat;
+        const opening = S.turn <= 1 && S.plays === 0 && !S.pending;
+        if (!prev) lastSeq = opening ? 0 : (S.evSeq || 0);
+        else if (opening && S.evSeq < lastSeq) lastSeq = 0;
         if ($('game').classList.contains('hidden')) { $('lobby').classList.add('hidden'); $('setup').classList.add('hidden'); $('game').classList.remove('hidden'); }
         loop(); break; }
       case 'error': if (this.pendingAct && msg.aid === this.pendingAct.msg.aid) this.pendingAct = null; toast(msg.msg); break;

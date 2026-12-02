@@ -63,6 +63,11 @@ function newGame(opts) {
   for (let r=0;r<5;r++) s.players.forEach(p => draw(s, p, 1));
   s.cur = opts.first != null ? opts.first : 0;
   log(s, 'New game: ' + s.players.map(p => p.name).join(', ') + '.');
+  if (opts.spin) {
+    if (opts.first == null) s.cur = Math.floor(rand(s) * s.players.length);
+    ev(s, { k: 'first', p: s.cur });
+    log(s, s.players[s.cur].name + ' goes first!');
+  }
   startTurn(s);
   return s;
 }
@@ -78,6 +83,7 @@ function draw(s, p, n) {
 
 function startTurn(s) {
   s.turn++;
+  s.undo = null;
   const p = P(s, s.cur);
   if (s.turn > s.maxTurns) { s.winner = -1; s.phase = 'over'; log(s, 'Turn limit reached: game drawn.'); return; }
   const n = draw(s, p, p.hand.length === 0 ? 5 : 2);
@@ -237,8 +243,25 @@ function cardsEquivalent(s, a, b) { if (a === b) return true; const x = C(s, a),
 
 function fromHand(s, p, id) { const i = p.hand.indexOf(id); if (i < 0) throw new Error('card not in hand'); p.hand.splice(i, 1); }
 
+function clonePiles(piles) { return piles.map(pl => ({ id: pl.id, color: pl.color, cards: pl.cards.slice(), house: pl.house, hotel: pl.hotel })); }
+function captureUndo(s, a) {
+  const p = P(s, s.cur);
+  return { turn: s.turn, plays: s.plays, pileSeq: s.pileSeq, hand: p.hand.slice(), bank: p.bank.slice(), piles: clonePiles(p.piles), card: a.card, kind: a.t, prev: s.undo || null };
+}
+function canUndo(s) { return !!(s.undo && s.phase === 'play' && !s.pending && s.winner == null && s.undo.turn === s.turn); }
+function doUndo(s) {
+  if (!canUndo(s)) throw new Error('nothing to undo');
+  const u = s.undo, p = P(s, s.cur);
+  p.hand = u.hand.slice(); p.bank = u.bank.slice(); p.piles = clonePiles(u.piles);
+  s.plays = u.plays; s.pileSeq = u.pileSeq; s.winner = null; s.phase = 'play';
+  ev(s, { k: 'undo', p: s.cur, card: u.card, kind: u.kind });
+  log(s, p.name + ' took back ' + C(s, u.card).name + '.');
+  s.undo = u.prev || null;
+}
+
 function apply(s, a) {
   if (s.winner != null) throw new Error('game over');
+  if (a.t === 'undo') return doUndo(s);
   if (s.pending) return applyPending(s, a);
   const p = P(s, s.cur);
   if (s.phase === 'discard') {
@@ -255,10 +278,13 @@ function apply(s, a) {
   const ok = legal.some(l => sameAction(l, a) && (l.card === undefined || (a.card !== undefined && (l.t === 'move' ? l.card === a.card : p.hand.includes(a.card) && cardsEquivalent(s, l.card, a.card)))));
   if (!ok) throw new Error('illegal action ' + JSON.stringify(a));
   if (a.t === 'end') {
+    s.undo = null;
     if (p.hand.length > 7) { s.phase = 'discard'; return; }
     return nextTurn(s);
   }
-  if (a.t === 'move') { const col = removeCardFromPiles(s, p, a.card); addProp(s, p, a.card, a.color); ev(s, { k: 'flip', p: s.cur, card: a.card, from: col, color: a.color }); log(s, p.name + ' flipped ' + C(s, a.card).name + ' from ' + SETS[col].label + ' to ' + SETS[a.color].label + '.'); return checkWin(s); }
+  const snap = (a.t === 'move' || a.t === 'bank' || a.t === 'prop') ? captureUndo(s, a) : null;
+  if (!snap) s.undo = null;
+  if (a.t === 'move') { const col = removeCardFromPiles(s, p, a.card); addProp(s, p, a.card, a.color); ev(s, { k: 'flip', p: s.cur, card: a.card, from: col, color: a.color }); log(s, p.name + ' flipped ' + C(s, a.card).name + ' from ' + SETS[col].label + ' to ' + SETS[a.color].label + '.'); checkWin(s); s.undo = (s.winner == null) ? snap : null; return; }
   const c = C(s, a.card);
   fromHand(s, p, a.card);
   s.plays++;
@@ -282,6 +308,7 @@ function apply(s, a) {
     case 'dealbreaker': { s.discard.push(a.card); const pl = P(s, a.target).piles.find(x => x.id === a.pile); ev(s, { k: 'action', p: s.cur, card: a.card, act: 'dealbreaker', targets: [a.target], color: pl.color, cards: pl.cards.slice() }); log(s, p.name + ' played Deal Breaker on ' + P(s, a.target).name + "'s " + SETS[pl.color].label + ' set.'); beginEffect(s, { card: a.card, kind: 'dealbreaker', label: 'Deal Breaker', targets: [a.target], pile: a.pile }); break; }
     default: throw new Error('unknown action');
   }
+  if (snap && s.winner == null && !s.pending) s.undo = snap;
 }
 
 function beginEffect(s, eff) {
@@ -385,6 +412,6 @@ function allCardLocations(s) {
   return ids;
 }
 
-const api = { TEAM_NAMES, teamOf, sameTeam, teammates, teamColors, setsNeeded, progress, countDoubles, SETS, COLORS, ACTIONS, buildDeck, newGame, legalActions, apply, actorNow, rentFor, pileComplete, completeColors, payable, sumVal, tableValue, bankValue, hasJSN, allCardLocations, opponents, findPile };
+const api = { TEAM_NAMES, teamOf, sameTeam, teammates, teamColors, setsNeeded, progress, countDoubles, SETS, COLORS, ACTIONS, buildDeck, newGame, legalActions, apply, canUndo, actorNow, rentFor, pileComplete, completeColors, payable, sumVal, tableValue, bankValue, hasJSN, allCardLocations, opponents, findPile };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.CBD = api;
 })(typeof window !== 'undefined' ? window : globalThis);
